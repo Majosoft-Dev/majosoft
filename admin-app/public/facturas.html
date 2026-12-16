@@ -147,6 +147,7 @@
     .sum { display: grid; grid-template-columns: 1fr 78mm; gap: 10mm; margin-top: 5mm; }
     .sum .words { color: var(--muted); font-size: 8.5pt; align-self: end; }
     .totals div { display: flex; justify-content: space-between; padding: 1.8mm 0; border-bottom: 1px solid var(--line); }
+    .totals .dto span { color: #2f7d4f; font-weight: 700; }
     .totals .t { border: none; border-top: 1.5px solid var(--ink); margin-top: 1mm; padding: 3mm 0 0; align-items: baseline; font-weight: 800; }
     .totals .t span:first-child { font-size: 10pt; }
     .totals .t span:last-child { font-size: 13pt; letter-spacing: -.01em; }
@@ -272,11 +273,16 @@ const r2 = n => Math.round(n * 100) / 100;
 const IRPF_DEFECTO = 7;
 const NOTA_IRPF = "Solicito la aplicación del tipo de retención reducido del 7% según el Art. 95.1 del Reglamento del IRPF, por encontrarme en mis tres primeros años de actividad profesional.";
 const totales = f => {
-  const base = r2(f.lineas.reduce((s, l) => s + Number(l.cantidad || 0) * Number(l.precio || 0), 0));
+  const subtotal = r2(f.lineas.reduce((s, l) => s + Number(l.cantidad || 0) * Number(l.precio || 0), 0));
+  // Descuento global (en % o en importe fijo): el IVA y el IRPF se calculan sobre la base ya descontada
+  const d = f.descuento, v = Math.max(0, Number(d?.valor || 0));
+  const pct = d?.tipo === "importe" ? 0 : Math.min(v, 100);
+  const descuento = d?.tipo === "importe" ? Math.min(r2(v), subtotal) : r2(subtotal * pct / 100);
+  const base = r2(subtotal - descuento);
   const iva = r2(base * f.iva / 100);
   // Retención de IRPF (7 % reducido en los tres primeros años de actividad)
   const irpf = r2(base * (f.irpf ?? IRPF_DEFECTO) / 100);
-  return { base, iva, irpf, total: r2(base + iva - irpf) };
+  return { subtotal, descuento, pct, base, iva, irpf, total: r2(base + iva - irpf) };
 };
 // Recibo: documento para pedir el pago, sin efecto fiscal. Al cobrarlo se convierte en factura.
 const esRecibo = f => f.tipo === "recibo";
@@ -349,6 +355,7 @@ const separarDireccion = o => {
 function editar(id) {
   cur = store.find(f => f.id === id);
   separarDireccion(cur.cliente);
+  cur.descuento ??= { tipo: "porcentaje", valor: 0, etiqueta: "" };
   cur.emisor ??= { ...EMISOR };
   cur.emisor.empresa ??= EMISOR.empresa;
   enlazarEmisor(cur);
@@ -391,6 +398,9 @@ function form() {
         ${fld("Concepto", `lineas.${i}.concepto`)}${fld("Detalle", `lineas.${i}.detalle`)}
         <div class="row">${fld("Cantidad", `lineas.${i}.cantidad`, "number")}${fld("Precio unidad (€ sin IVA)", `lineas.${i}.precio`, "number")}</div></div>`).join("")}
       <button class="add" id="addLine">+ Añadir concepto</button>
+      <div class="row"><label class="f">Descuento<select data-p="descuento.tipo"><option value="porcentaje" ${cur.descuento.tipo !== "importe" ? "selected" : ""}>En %</option><option value="importe" ${cur.descuento.tipo === "importe" ? "selected" : ""}>En € (sin IVA)</option></select></label>
+        ${fld(cur.descuento.tipo === "importe" ? "Importe descontado (€)" : "Descuento (%)", "descuento.valor", "number")}</div>
+      ${fld("Nombre del descuento (opcional)", "descuento.etiqueta")}
       <div class="row">${fld("IVA (%)", "iva", "number")}<label class="f">Retención IRPF (%)<input type="number" step="0.01" data-p="irpf" value="${cur.irpf ?? IRPF_DEFECTO}" /></label></div>
     </section>
     <section class="sec"><h3>Emisor y cobro</h3>
@@ -458,7 +468,9 @@ function sheet() {
       <tbody>${f.lineas.map((l, i) => `<tr><td class="n">${String(i + 1).padStart(2, "0")}</td><td><b>${esc(l.concepto)}</b>${l.detalle ? `<small>${esc(l.detalle)}</small>` : ""}</td><td class="r"><b>${eur(l.cantidad * l.precio)}</b></td></tr>`).join("")}</tbody>
     </table>
     <div class="sum"><div></div><div class="totals">
-      <div><span>Importe</span><span>${eur(t.base)}</span></div>
+      ${t.descuento ? `<div><span>Importe</span><span>${eur(t.subtotal)}</span></div>
+      ${t.descuento ? `<div class="dto"><span>${esc(f.descuento.etiqueta || "Descuento")}${t.pct ? ` (${String(t.pct).replace(".", ",")}%)` : ""}</span><span>− ${eur(t.descuento)}</span></div>` : ""}` : ""}
+      <div><span>${t.descuento ? "Base tras descuento" : "Importe"}</span><span>${eur(t.base)}</span></div>
       <div><span>IVA ${f.iva}%</span><span>+ ${eur(t.iva)}</span></div>
       ${t.irpf ? `<div><span>Retención IRPF ${f.irpf ?? IRPF_DEFECTO}%</span><span>− ${eur(t.irpf)}</span></div>` : ""}
       <div class="t"><span>Importe a pagar</span><span>${eur(t.total)}</span></div></div></div>` : `<table class="items">
@@ -468,6 +480,8 @@ function sheet() {
     <div class="sum">
       <div></div>
       <div class="totals">
+        ${t.descuento ? `<div><span>Subtotal</span><span>${eur(t.subtotal)}</span></div>
+        ${t.descuento ? `<div class="dto"><span>${esc(f.descuento.etiqueta || "Descuento")}${t.pct ? ` (${String(t.pct).replace(".", ",")}%)` : ""}</span><span>− ${eur(t.descuento)}</span></div>` : ""}` : ""}
         <div><span>Base imponible</span><span>${eur(t.base)}</span></div>
         <div><span>IVA ${f.iva}%</span><span>+ ${eur(t.iva)}</span></div>
         ${t.irpf ? `<div><span>Retención IRPF ${f.irpf ?? IRPF_DEFECTO}%</span><span>− ${eur(t.irpf)}</span></div>` : ""}
@@ -506,6 +520,7 @@ formEl.addEventListener("input", ev => {
   const ks = p.split("."), last = ks.pop(), o = ks.reduce((o, k) => o[k], cur);
   o[last] = ev.target.type === "number" ? Number(ev.target.value) : ev.target.value;
   if (p === "vencimiento" && !ev.target.value) { form(); }
+  if (p === "descuento.tipo") form();
   sheet(); save();
   if (p === "estado") { saveCur.flush(); toast(`Factura ${cur.numero}: ${cur.estado}`); }
 });
